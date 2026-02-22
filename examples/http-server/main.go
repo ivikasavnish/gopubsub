@@ -6,7 +6,7 @@ import (
 	"log"
 	"net/http"
 
-	"github.com/vikasavn/gopubsub"
+	"github.com/ivikasavnish/gopubsub"
 )
 
 var ps *gopubsub.PubSub

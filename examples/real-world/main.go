@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/vikasavn/gopubsub"
+	"github.com/ivikasavnish/gopubsub"
 )
 
 // Real-world scenario: E-commerce order processing system
@@ -17,7 +17,8 @@ func main() {
 
 	// Simulate production and QA environments running simultaneously
 	fmt.Println("Starting E-commerce Order Processing Demo")
-	fmt.Println("==========================================\n")
+	fmt.Println("==========================================")
+	fmt.Println()
 
 	// Start production consumer
 	go productionConsumer(ps)

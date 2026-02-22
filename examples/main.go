@@ -6,7 +6,7 @@ import (
 	"log"
 	"time"
 
-	"github.com/vikasavn/gopubsub"
+	"github.com/ivikasavnish/gopubsub"
 )
 
 func main() {

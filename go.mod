@@ -1,4 +1,4 @@
-module github.com/vikasavn/gopubsub
+module github.com/ivikasavnish/gopubsub
 
 go 1.23
 

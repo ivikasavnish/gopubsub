@@ -6,15 +6,16 @@ import (
 	"strings"
 	"time"
 
-	"github.com/vikasavn/gopubsub"
+	"github.com/ivikasavnish/gopubsub"
 )
 
 func main() {
 	ps := gopubsub.NewPubSub(500)
 	defer ps.Close()
 
-	fmt.Println("🎯 Production Testing Demo - Your Exact Use Case!\n")
-	fmt.Println("Scenario: Test new feature while production runs normally\n")
+	fmt.Println("🎯 Production Testing Demo - Your Exact Use Case!")
+	fmt.Println("Scenario: Test new feature while production runs normally")
+	fmt.Println()
 
 	// Production consumer
 	fmt.Println("1️⃣  Production consumer running...")

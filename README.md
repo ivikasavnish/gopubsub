@@ -1,188 +1,255 @@
-# gopubsub — Go Pub-Sub with Optional Targeted Delivery
+# gopubsub
 
-A lightweight, in-memory pub-sub library for Go. Publishing to a topic is the default, simple operation. Targeted delivery to a specific receiver is an optional, on-demand feature — useful for testing or directing messages to a particular consumer without touching the rest.
+A lightweight, in-memory pub-sub library for Go. Simple to use in the general case — with optional targeted delivery built in for testing and on-demand routing.
+
+```bash
+go get github.com/ivikasavnish/gopubsub
+```
+
+---
 
 ## The Problem
 
-In many pub-sub systems, you eventually need to test a new feature alongside a live production consumer. The challenge: how do you send test messages to your QA subscriber **without** production receiving them, and without running a separate broker or environment?
+You have a running system. Producers publish events. Consumers process them. Now you need to test a new consumer — a new version of a service, a QA environment, a debug listener — **alongside** the production consumer, on the **same topic**, without production ever seeing your test messages.
 
-Common workarounds — topic suffixes (`orders-qa`), environment flags in payload, duplicate infrastructure — are fragile and pollute your production code.
+The usual workarounds:
+
+- **Separate topics** (`orders-qa`, `orders-prod`) — forces producers to know about environments. Couples publisher logic to deployment topology.
+- **Payload flags** (`"test": true`) — every consumer now has to check and filter. One missed check and test data lands in production.
+- **Separate brokers / environments** — heavy. Hard to reproduce real traffic. Slow feedback loop.
+
+None of these are clean. The problem is that the pub-sub system has no first-class concept of *"this message is for one specific receiver, not the whole topic."*
 
 ## The Solution
 
-`gopubsub` separates two distinct publish modes:
+`gopubsub` makes targeted delivery a first-class, optional feature.
 
-| Method | When to use |
-|--------|-------------|
-| `Publish(topic, payload, metadata)` | Normal use — broadcasts to **all** subscribers on the topic |
-| `PublishTo(topic, payload, receiverHash, metadata)` | Targeted — delivers **only** to the subscriber with that hash |
+**Publishing to a topic** (the default, what you do 99% of the time):
 
-Subscribers register with an optional hash. A message published with `PublishTo("orders", ..., "qa-team")` reaches only the subscriber whose hash is `"qa-team"`. All other subscribers are skipped. Broadcast messages reach everyone.
+```go
+ps.Publish("orders", payload, metadata)
+```
 
-This means QA and production can subscribe to the same topic simultaneously. Production publishes broadcast messages. A tester publishes targeted messages — production never sees them.
+All subscribers on `"orders"` receive it. No receiver hash required.
 
-## Installation
+**Publishing to a specific receiver** (for testing, debugging, or on-demand routing):
+
+```go
+ps.PublishTo("orders", payload, "qa-consumer", metadata)
+```
+
+Only the subscriber registered with hash `"qa-consumer"` receives it. Production consumers are untouched.
+
+Both coexist on the same topic. The publisher decides — no filter code needed in consumers.
+
+---
+
+## Install
 
 ```bash
-go get github.com/vikasavn/gopubsub
+go get github.com/ivikasavnish/gopubsub
 ```
 
-## Quick Start — General Use
+Requires Go 1.23+.
+
+---
+
+## Usage
+
+### Basic — broadcast to all subscribers
 
 ```go
-ps := gopubsub.NewPubSub(100)
-defer ps.Close()
+package main
 
-sub := ps.Subscribe("orders", "", 10) // "" = auto-assigned hash
-defer ps.Unsubscribe(sub)
+import (
+    "context"
+    "fmt"
 
-ps.Publish("orders", map[string]interface{}{
-    "order_id": "12345",
-    "amount":   99.99,
-}, nil)
+    "github.com/ivikasavnish/gopubsub"
+)
 
-msg, _ := sub.Receive(context.Background())
-fmt.Printf("Received: %v\n", msg.Payload)
+func main() {
+    ps := gopubsub.NewPubSub(100) // keep last 100 messages per topic
+    defer ps.Close()
+
+    sub := ps.Subscribe("orders", "", 10)
+    defer ps.Unsubscribe(sub)
+
+    ps.Publish("orders", map[string]interface{}{
+        "order_id": "ORD-001",
+        "amount":   99.99,
+    }, nil)
+
+    msg, err := sub.Receive(context.Background())
+    if err != nil {
+        panic(err)
+    }
+    fmt.Printf("Received: %v\n", msg.Payload)
+}
 ```
 
-## Targeted Delivery — Testing / On Demand
+### Multiple subscribers
 
 ```go
-ps := gopubsub.NewPubSub(100)
+sub1 := ps.Subscribe("events", "", 10)
+sub2 := ps.Subscribe("events", "", 10)
 
-// Production subscriber
-prod := ps.Subscribe("orders", "prod-processor", 10)
+ps.Publish("events", "hello", nil)
 
-// QA subscriber testing a new feature
-qa := ps.Subscribe("orders", "qa-processor", 10)
+// Both sub1 and sub2 receive "hello"
+```
+
+### Targeted delivery — testing a new consumer in production
+
+```go
+// Production consumer — live
+prod := ps.Subscribe("orders", "prod-v1", 100)
+
+// QA consumer — testing new logic on the same topic
+qa := ps.Subscribe("orders", "qa-v2", 100)
 
 // Normal production message — both receive it
-ps.Publish("orders", "Normal Order #1001", nil)
+ps.Publish("orders", map[string]interface{}{
+    "order_id": "ORD-1001",
+    "amount":   50.00,
+}, nil)
 
-// Test message — ONLY qa receives it, prod is unaffected
-ps.PublishTo("orders", "Test Order #9999", "qa-processor", map[string]interface{}{
+// Test message — ONLY qa receives it; prod is completely unaffected
+ps.PublishTo("orders", map[string]interface{}{
+    "order_id": "TEST-001",
+    "amount":   0.01,
+}, "qa-v2", map[string]interface{}{
     "test":    true,
-    "feature": "new-checkout-flow",
+    "feature": "new-discount-engine",
 })
 ```
 
-Production is never interrupted. QA gets both the broadcast and the targeted test message.
-
-## API Reference
-
-### Core — publishing
+### Filter messages on subscribe
 
 ```go
-// Broadcast to all subscribers on the topic
-ps.Publish(topic string, payload interface{}, metadata map[string]interface{}) string
+sub := ps.SubscribeWithFilter("alerts", "", 10, func(m *gopubsub.Message) bool {
+    priority, ok := m.Metadata["priority"].(string)
+    return ok && priority == "high"
+})
 
-// Deliver only to the subscriber matching receiverHash
-ps.PublishTo(topic string, payload interface{}, receiverHash string, metadata map[string]interface{}) string
+ps.Publish("alerts", "routine check", map[string]interface{}{"priority": "low"})
+ps.Publish("alerts", "disk full",     map[string]interface{}{"priority": "high"})
+
+// sub only receives "disk full"
 ```
 
-### Subscribing
+### Retrieve a message by ID
+
+Useful for debugging without an active subscriber:
 
 ```go
-// Subscribe to a topic. Pass "" for receiverHash to get an auto-generated one.
-ps.Subscribe(topic, receiverHash string, bufferSize int) *Subscriber
+msgID := ps.Publish("payments", "txn-payload", nil)
 
-// Subscribe with a filter function — only matching messages are delivered
-ps.SubscribeWithFilter(topic, receiverHash string, bufferSize int, filter func(*Message) bool) *Subscriber
+// later, in a test or debug session
+msg, err := ps.ConsumeMessageByID(msgID, "debug-session")
+fmt.Printf("Payload: %v\n", msg.Payload)
+fmt.Printf("Published at: %v\n", msg.PublishedAt)
 ```
 
-### Debugging / Inspection
+### Topic history replay
 
 ```go
-// Retrieve a stored message by ID
-ps.GetMessage(messageID string) (*Message, error)
-
-// Retrieve and mark as consumed (useful for testing without an active subscriber)
-ps.ConsumeMessageByID(messageID, subscriberHash string) (*Message, error)
-
-// Get recent messages for a topic
-ps.GetTopicHistory(topic string, limit int) []*Message
-
-// Find all targeted messages for a specific receiver
-ps.GetMessagesByReceiverHash(receiverHash, topic string) []*Message
+// inspect recent messages without subscribing
+history := ps.GetTopicHistory("orders", 20)
+for _, msg := range history {
+    fmt.Printf("[%s] %v\n", msg.PublishedAt.Format(time.RFC3339), msg.Payload)
+}
 ```
 
-### Subscriber
+### Find all messages for a specific receiver
+
+```go
+messages := ps.GetMessagesByReceiverHash("qa-v2", "orders")
+fmt.Printf("%d targeted messages found\n", len(messages))
+```
+
+---
+
+## API
+
+### `PubSub`
+
+```go
+gopubsub.NewPubSub(maxHistoryPerTopic int) *PubSub
+```
+
+| Method | Description |
+|--------|-------------|
+| `Publish(topic, payload, metadata)` | Broadcast to all subscribers on the topic |
+| `PublishTo(topic, payload, receiverHash, metadata)` | Deliver only to the matching subscriber |
+| `Subscribe(topic, receiverHash, bufferSize)` | Subscribe; pass `""` for an auto-generated hash |
+| `SubscribeWithFilter(topic, receiverHash, bufferSize, filterFn)` | Subscribe with a filter predicate |
+| `Unsubscribe(sub)` | Remove a subscriber |
+| `Close()` | Shut down all subscriptions |
+| `GetMessage(id)` | Retrieve any stored message by ID |
+| `ConsumeMessageByID(id, hash)` | Retrieve and mark consumed |
+| `GetTopicHistory(topic, limit)` | Last N messages on a topic |
+| `GetMessagesByReceiverHash(hash, topic)` | All targeted messages for a receiver |
+| `GetSubscriberCount(topic)` | Number of active subscribers |
+| `ListTopics()` | All topics with active subscribers |
+
+### `Subscriber`
 
 ```go
 sub.Receive(ctx context.Context) (*Message, error)
 sub.HasConsumed(messageID string) bool
 ```
 
-### Message fields
+### `Message`
 
-| Field | Description |
-|-------|-------------|
-| `ID` | Unique identifier |
-| `Topic` | Topic name |
-| `Payload` | Any value |
-| `ReceiverHash` | Set when published via `PublishTo`, empty for broadcasts |
-| `Metadata` | Arbitrary key-value map |
-| `PublishedAt` | Timestamp |
-| `ConsumedBy` | Map of subscriber hash → consumed-at time |
+| Field | Type | Description |
+|-------|------|-------------|
+| `ID` | `string` | Unique identifier (UUID) |
+| `Topic` | `string` | Topic name |
+| `Payload` | `interface{}` | Any value |
+| `ReceiverHash` | `string` | Set by `PublishTo`; empty for broadcasts |
+| `Metadata` | `map[string]interface{}` | Arbitrary key-value pairs |
+| `PublishedAt` | `time.Time` | When published |
+| `ConsumedBy` | `map[string]time.Time` | Who consumed it and when |
 
-## More Examples
+---
 
-### Custom filter
-
-```go
-sub := ps.SubscribeWithFilter("alerts", "receiver1", 10, func(m *gopubsub.Message) bool {
-    priority, ok := m.Metadata["priority"].(string)
-    return ok && priority == "high"
-})
-
-ps.Publish("alerts", "Low alert", map[string]interface{}{"priority": "low"})
-ps.Publish("alerts", "High alert", map[string]interface{}{"priority": "high"})
-// sub only receives "High alert"
-```
-
-### Consume by ID (no active subscriber needed)
-
-```go
-msgID := ps.Publish("events", "some payload", nil)
-
-// Later, in a test or debug session
-msg, err := ps.ConsumeMessageByID(msgID, "debug-session-1")
-fmt.Printf("Payload: %v\n", msg.Payload)
-fmt.Printf("Consumed by: %v\n", msg.ConsumedBy)
-```
-
-### Topic history replay
-
-```go
-for i := 0; i < 10; i++ {
-    ps.Publish("logs", fmt.Sprintf("entry %d", i), nil)
-}
-
-history := ps.GetTopicHistory("logs", 5) // last 5
-```
-
-## Running Examples
+## Running the examples
 
 ```bash
-go run ./examples/
-go run ./examples/production-testing/
-go run ./examples/real-world/
-go run ./cmd/cli/        # interactive CLI
+go run ./examples/                       # basic demo
+go run ./examples/production-testing/    # QA + prod on same topic
+go run ./examples/real-world/            # e-commerce scenario
+go run ./cmd/cli/                        # interactive CLI
 ```
 
-## Running Tests
+HTTP server example:
 
 ```bash
-go test -v ./...
+go run ./examples/http-server/
+# POST /publish        — publish a message
+# GET  /subscribe      — SSE stream
+# GET  /history/{topic}
+# GET  /message/{id}
 ```
 
-## Architecture
+## Running tests
 
-- **In-memory** — no external dependencies, no broker process
-- **Thread-safe** — mutexes on all shared state
-- **Buffered channels** — publishers never block (up to buffer size)
-- **Context-aware** — receivers support cancellation and timeouts
-- **Configurable history** — `maxHistoryPerTopic` caps memory per topic
+```bash
+go test ./...
+```
+
+---
+
+## Design notes
+
+- **In-memory only** — no persistence, no external broker. Restart loses messages (use history before shutdown if needed).
+- **Thread-safe** — all operations protected by `sync.RWMutex`.
+- **Buffered channels** — publishers never block as long as the buffer isn't full. Size is set per subscriber.
+- **History cap** — `maxHistoryPerTopic` prevents unbounded memory growth.
+- **No reflection, no generics** — works on Go 1.23+; `interface{}` payloads keep it simple.
+
+---
 
 ## License
 

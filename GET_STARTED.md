@@ -54,7 +54,7 @@ go run examples/real-world/main.go
 
 ### Step 1: Create Pub-Sub
 ```go
-import "github.com/vikasavn/gopubsub"
+import "github.com/ivikasavnish/gopubsub"
 
 ps := gopubsub.NewPubSub(100)  // Keep 100 msgs per topic
 defer ps.Close()

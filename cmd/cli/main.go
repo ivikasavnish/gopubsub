@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/vikasavn/gopubsub"
+	"github.com/ivikasavnish/gopubsub"
 )
 
 var ps *gopubsub.PubSub
